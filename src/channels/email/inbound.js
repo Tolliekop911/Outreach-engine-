@@ -90,26 +90,16 @@ export async function handleInboundEmail(inbound, opts = {}) {
       action = 'suppressed';
       break;
 
+    // Auto-reply is OFF: questions and interested replies are both flagged as
+    // hot leads for a human to answer manually (no AI reply is sent).
     case 'interested':
+    case 'question':
       await db.from('leads').update({ status: 'engaged' }).eq('id', lead.id);
       await stopEnrollments(db, lead.id, 'stopped');
-      responded = await notifyHandoff(lead, text); // human handoff, not auto-close
-      await recordEvent(db, 'hot_lead', { leadId: lead.id, detail: { handoff_notified: responded } });
+      responded = await notifyHandoff(lead, text);
+      await recordEvent(db, 'hot_lead', { leadId: lead.id, detail: { category, handoff_notified: responded } });
       action = 'flagged_for_human';
       break;
-
-    case 'question': {
-      await db.from('leads').update({ status: 'engaged' }).eq('id', lead.id);
-      await stopEnrollments(db, lead.id, 'stopped'); // move to a real conversation
-      const { html } = await generateReply({ lead, inboundText: text });
-      const res = await sendEmailToLead(
-        { lead, subject: subject?.startsWith('Re:') ? subject : `Re: ${subject || 'your note'}`, html },
-        { dryRun },
-      );
-      responded = Boolean(res.sent || res.dryRun);
-      action = 'auto_replied';
-      break;
-    }
 
     case 'not_interested':
       await db.from('leads').update({ status: 'unqualified' }).eq('id', lead.id);
