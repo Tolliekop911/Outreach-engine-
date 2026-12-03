@@ -126,6 +126,7 @@
         <button class="btn" id="checkInbox">Check inbox</button>
         <button class="btn" id="scrub">Scrub list</button>
         <button class="btn primary" id="sendBatch">Send emails</button>
+        <button class="btn primary" id="sendSms">Send SMS</button>
         <button class="btn ghost" id="refresh">Refresh</button>
       </div>
     </div>
@@ -160,6 +161,25 @@ let tab='overview';
 const leadState={offset:0,status:'',q:''};
 
 document.querySelectorAll('#nav button').forEach(b=>b.addEventListener('click',()=>select(b.dataset.tab)));
+$('#sendSms').addEventListener('click',async()=>{
+  const target=parseInt(prompt('How many SMS to send now? (only real mobiles get texted, landlines are skipped)','50'),10);
+  if(!target||target<1) return;
+  const b=$('#sendSms'); const label=b.textContent; b.disabled=true;
+  let texted=0, skipped=0;
+  try{
+    while(texted<target){
+      const r=await api('/api/admin/send-sms-batch',{method:'POST',body:JSON.stringify({n:5})});
+      texted+=(r.texted||0); skipped+=(r.skipped||0);
+      b.textContent='Texting '+texted+'/'+target+'… ('+skipped+' landlines skipped, '+r.remaining+' left)';
+      if(r.capped){ alert('Daily SMS cap reached. Texted '+texted+' this run.'); break; }
+      if((r.texted||0)===0 && (r.skipped||0)===0){ alert(r.remaining===0?'No more mobile leads to text.':'Nothing sent this pass.'); break; }
+      if(r.remaining===0){ alert('Done. Texted '+texted+', skipped '+skipped+' landlines. End of list.'); break; }
+    }
+    if(texted>=target) alert('Done — texted '+texted+' mobiles ('+skipped+' landlines skipped this run).');
+    load();
+  }catch(e){ alert('SMS batch failed after '+texted+': '+e.message); }
+  finally{ b.disabled=false; b.textContent=label; }
+});
 $('#sendBatch').addEventListener('click',async()=>{
   const target=parseInt(prompt('How many emails to send now? (it continues where it left off each time)','200'),10);
   if(!target||target<1) return;
@@ -261,7 +281,7 @@ function emptyState(title,msg){
 async function load(){
   const p=$('#panel'); p.innerHTML=skeletons(4);
   try{
-    if(tab==='overview') return renderOverview(p, await api('/api/admin/summary'));
+    if(tab==='overview'){ const [s,sms]=await Promise.all([api('/api/admin/summary'),api('/api/admin/sms-stats')]); return renderOverview(p,s,sms); }
     if(tab==='campaigns') return renderCampaigns(p,(await api('/api/admin/campaigns')).rows);
     if(tab==='hot') return renderHot(p,(await api('/api/admin/hot-leads')).rows);
     if(tab==='activity') return renderActivity(p, await api('/api/admin/activity'));
@@ -271,7 +291,8 @@ async function load(){
 
 function kpi(acc,ic,n,l){return `<div class="kpi"><div class="ic acc-${acc}">${icon(ic)}</div><div class="n">${n}</div><div class="l">${l}</div></div>`;}
 
-function renderOverview(p,s){
+function renderOverview(p,s,sms){
+  sms=sms||{};
   const sent=s.email.sent;
   const funnelRow=(lab,val)=>`<div class="row"><div class="lab">${lab}</div>
     <div class="bar"><span style="width:${sent?Math.max(pct(val,sent),2):0}%"></span></div>
@@ -297,6 +318,14 @@ function renderOverview(p,s){
           <div class="m"><div class="n">${num(s.leads.converted)}</div><div class="l">Converted</div></div>
           <div class="m"><div class="n">${num(s.suppressed)}</div><div class="l">Suppressed</div></div>
         </div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>SMS</h3>
+      <div class="mini">
+        <div class="m"><div class="n">${num(sms.texted)}</div><div class="l">Texts sent (mobiles)</div></div>
+        <div class="m"><div class="n">${num(sms.replies)}</div><div class="l">SMS replies</div></div>
+        <div class="m"><div class="n">${num(sms.landlines_skipped)}</div><div class="l">Landlines skipped</div></div>
+        <div class="m"><div class="n">${num(sms.pending)}</div><div class="l">Not yet texted</div></div>
       </div>
     </div>`;
 }

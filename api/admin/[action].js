@@ -12,6 +12,7 @@ import {
 import { importCsvText } from '../../src/leads/import.js';
 import { generateAndSendEmail } from '../../src/channels/email/aiSend.js';
 import { generateAndSendSms } from '../../src/channels/sms/aiSend.js';
+import { lineType, isTextable } from '../../src/channels/sms/lookup.js';
 import { callLead } from '../../src/channels/voice/call.js';
 import { pollInbox } from '../../src/channels/email/poll.js';
 import { addSuppression } from '../../src/channels/suppression.js';
@@ -96,6 +97,48 @@ export default async function handler(req, res) {
           lead, stepPrompt: 'A short, friendly test email introducing the product.',
         });
         return res.status(200).json(result);
+      }
+      case 'sms-stats': {
+        const db = getDb();
+        const pending = await db.from('leads').select('id', { count: 'exact', head: true })
+          .eq('sms_state', 'pending').not('phone', 'is', null);
+        const texted = await db.from('messages').select('id', { count: 'exact', head: true })
+          .eq('channel', 'sms').eq('direction', 'outbound').eq('status', 'sent');
+        const landline = await db.from('leads').select('id', { count: 'exact', head: true })
+          .eq('sms_state', 'landline');
+        const replies = await db.from('messages').select('id', { count: 'exact', head: true })
+          .eq('channel', 'sms').eq('direction', 'inbound');
+        return res.status(200).json({
+          pending: pending.count || 0, texted: texted.count || 0,
+          landlines_skipped: landline.count || 0, replies: replies.count || 0,
+        });
+      }
+      case 'send-sms-batch': {
+        if (req.method !== 'POST') return res.status(405).json({ error: 'method not allowed' });
+        const b = jsonBody(req) || {};
+        // Lookup + send is slow, so keep the per-call chunk small; UI loops it.
+        const n = Math.min(Math.max(parseInt(b.n, 10) || 5, 1), 8);
+        const db = getDb();
+        const { data: leads, error } = await db.from('leads').select('id, phone, first_name')
+          .eq('sms_state', 'pending').not('phone', 'is', null)
+          .order('created_at', { ascending: true }).limit(n);
+        if (error) return res.status(500).json({ error: error.message });
+        let texted = 0, skipped = 0, capped = false;
+        for (const lead of leads) {
+          const type = await lineType(lead.phone);
+          if (!isTextable(type)) {
+            await db.from('leads').update({ sms_state: type === 'unknown' ? 'unknown' : 'landline' }).eq('id', lead.id);
+            skipped++;
+            continue;
+          }
+          const r = await generateAndSendSms({ lead });
+          if (r.reason === 'daily_cap_reached') { capped = true; break; }
+          await db.from('leads').update({ sms_state: r.sent ? 'sent' : 'failed' }).eq('id', lead.id);
+          if (r.sent) texted++;
+        }
+        const rem = await db.from('leads').select('id', { count: 'exact', head: true })
+          .eq('sms_state', 'pending').not('phone', 'is', null);
+        return res.status(200).json({ texted, skipped, capped, remaining: rem.count || 0 });
       }
       case 'send-sms-test': {
         if (req.method !== 'POST') return res.status(405).json({ error: 'method not allowed' });
